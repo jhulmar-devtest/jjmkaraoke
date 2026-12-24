@@ -245,25 +245,6 @@ input {
 .playerEmpty small {
   color: #c5c5cf;
 }
-.waitingQr {
-  display: grid;
-  justify-items: center;
-  gap: 6px;
-  margin-top: 8px;
-}
-.waitingQr svg {
-  width: 144px;
-  height: 144px;
-  padding: 8px;
-  border-radius: 8px;
-  background: #fff;
-}
-.waitingQr span {
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  color: #c5c5cf;
-  font-size: 0.75rem;
-}
 .playerFrame:fullscreen {
   border-radius: 0;
   aspect-ratio: auto;
@@ -504,4 +485,9 @@ input {
     transition: none !important;
     scroll-behavior: auto !important;
   }
+}
+.playerEmpty svg.waitQr {
+  width: clamp(96px, 22vw, 360px);
+  height: auto;
+  margin-bottom: 8px;
 }

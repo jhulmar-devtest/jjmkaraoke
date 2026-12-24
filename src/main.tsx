@@ -14,8 +14,8 @@ import {
   Check,
   X,
 } from "lucide-react";
-import { io } from "socket.io-client";
 import { QRCodeSVG } from "qrcode.react";
+import { io } from "socket.io-client";
 import "./style.css";
 
 type Song = {
@@ -140,7 +140,6 @@ function Host() {
   const [connected, setConnected] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
-  const [guestUrl, setGuestUrl] = useState("");
   const playerFrameRef = useRef<HTMLDivElement>(null);
   const player = useRef<any>(null);
   const playerReady = useRef(false);
@@ -149,16 +148,13 @@ function Host() {
   const latest = useRef(state);
   latest.current = state;
   useStateFeed(setState, setConnected);
+  const [guestUrl, setGuestUrl] = useState(
+    `${location.protocol}//${location.hostname}:5173/`,
+  );
   useEffect(() => {
-    let dead = false;
     api("/info")
-      .then((info) => {
-        if (!dead) setGuestUrl(info.guestUrl || "");
-      })
+      .then((data) => setGuestUrl(data.guestUrl))
       .catch(() => {});
-    return () => {
-      dead = true;
-    };
   }, []);
   useEffect(() => {
     if (!token) return;
@@ -443,7 +439,13 @@ function Host() {
               className="playerEmpty"
               style={{ display: state.current ? "none" : "grid" }}
             >
-              <Music2 aria-hidden="true" />
+              <QRCodeSVG
+                className="waitQr"
+                value={guestUrl}
+                size={256}
+                level="M"
+                includeMargin
+              />
               <strong>
                 {state.sessionActive
                   ? "Waiting for a song"
@@ -454,17 +456,6 @@ function Host() {
                   ? "Scan the QR code to add your song."
                   : "Press Start to begin the queue."}
               </small>
-              {guestUrl && (
-                <div className="waitingQr">
-                  <QRCodeSVG
-                    value={guestUrl}
-                    size={144}
-                    level="M"
-                    aria-label="QR code for the guest song request page"
-                  />
-                  <span>{guestUrl}</span>
-                </div>
-              )}
             </div>
             {autoplayBlocked && state.current && (
               <div className="autoplayResume">
@@ -676,11 +667,9 @@ function Guest() {
         method: "POST",
         body: JSON.stringify({ ...song, requester: name.trim() || "Guest" }),
       });
-      setResults((current) =>
-        current.filter((result) => result.videoId !== song.videoId),
-      );
       if (name.trim()) localStorage.setItem("guest-name", name.trim());
       showToast(`“${song.title}” added to the queue`, "success");
+      setResults([]);
     } catch (e) {
       showToast((e as Error).message, "error");
     } finally {
