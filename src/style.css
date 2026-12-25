@@ -490,4 +490,5 @@ input {
   width: clamp(96px, 22vw, 360px);
   height: auto;
   margin-bottom: 8px;
+  border-radius: 6px;
 }

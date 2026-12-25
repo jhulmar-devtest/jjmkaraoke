@@ -81,7 +81,7 @@ function Logo() {
   return (
     <div className="brand">
       <Music2 className="brandIcon" aria-hidden="true" />
-      <span>singalong</span>
+      <span>jjmkaraoke</span>
     </div>
   );
 }

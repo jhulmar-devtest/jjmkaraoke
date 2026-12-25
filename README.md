@@ -1,4 +1,4 @@
-# Singalong Karaoke Queue
+# jjmkaraoke
 
 A karaoke queue you run on your own computer. The computer plays the songs; guests scan a QR code and add songs from their phones. Some command-line setup is needed.
 
