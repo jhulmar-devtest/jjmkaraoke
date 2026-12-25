@@ -7,8 +7,8 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
-      "/api": "http://localhost:3001",
-      "/socket.io": { target: "http://localhost:3001", ws: true },
+      "/api": { target: "http://localhost:3001", xfwd: true },
+      "/socket.io": { target: "http://localhost:3001", ws: true, xfwd: true },
     },
   },
   preview: { host: "0.0.0.0" },

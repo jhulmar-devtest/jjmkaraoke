@@ -50,6 +50,11 @@ async function api(path: string, init: RequestInit = {}, token?: string) {
     },
   });
   const data = await response.json().catch(() => ({}));
+  // The server forgets logins when it restarts, so return to the PIN screen.
+  if (response.status === 401 && token) {
+    sessionStorage.removeItem("host-token");
+    location.reload();
+  }
   if (!response.ok)
     throw new Error(
       data.error || "The server could not complete that request.",

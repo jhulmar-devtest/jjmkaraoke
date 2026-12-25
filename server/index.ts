@@ -1,6 +1,5 @@
 import "dotenv/config";
 import express from "express";
-import cors from "cors";
 import rateLimit from "express-rate-limit";
 import { createServer } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -12,7 +11,11 @@ import { networkInterfaces } from "node:os";
 
 const app = express();
 const http = createServer(app);
-const io = new Server(http, { cors: { origin: true, credentials: true } });
+const io = new Server(http);
+// Trust the forwarded address only from this computer (the tunnel or dev proxy),
+// so each guest gets their own rate limit.
+app.set("trust proxy", "loopback");
+const dev = process.argv.includes("--dev");
 const htmlEntities: Record<string, string> = {
   amp: "&",
   lt: "<",
@@ -52,6 +55,13 @@ function decodeHtmlEntities(value: string): string {
   return once === value ? once : decodePass(once);
 }
 const port = Number(process.env.PORT || 3001);
+const hostPin = process.env.HOST_PIN?.trim() || "";
+if (hostPin.length < 4 || hostPin === "2468") {
+  console.error(
+    "Set HOST_PIN in .env to your own PIN (at least 4 characters, not 2468).",
+  );
+  process.exit(1);
+}
 const dataDir = join(process.cwd(), "data");
 mkdirSync(dataDir, { recursive: true });
 const db = new DatabaseSync(join(dataDir, "karaoke.sqlite"));
@@ -99,7 +109,6 @@ const transaction = (fn: () => void) => {
 };
 const fail = (res: express.Response, status: number, error: string) =>
   res.status(status).json({ error });
-app.use(cors());
 app.use(express.json({ limit: "20kb" }));
 const searchLimit = rateLimit({
   windowMs: 60_000,
@@ -126,34 +135,36 @@ const isAdmin = (req: express.Request) => {
 };
 const adminOnly: express.RequestHandler = (req, res, next) =>
   isAdmin(req) ? next() : fail(res, 401, "Host authentication required.");
-app.get("/api/info", (_req, res) => {
-  const ips = Object.values(networkInterfaces()).flatMap((list) =>
-    (list || [])
-      .filter((n) => !n.internal && n.family === "IPv4")
-      .map((n) => n.address),
+// Skip virtual adapters (VPN, WSL, virtual machines) that phones cannot reach.
+function lanAddress() {
+  const found = Object.entries(networkInterfaces())
+    .filter(
+      ([name]) =>
+        !/vethernet|virtual|vmware|vbox|wsl|docker|tailscale|zerotier|vpn|loopback/i.test(
+          name,
+        ),
+    )
+    .flatMap(([, list]) => list || [])
+    .filter((n) => !n.internal && n.family === "IPv4")
+    .map((n) => n.address);
+  return (
+    found.find((a) => a.startsWith("192.168.")) ||
+    found.find((a) => /^(10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a)) ||
+    found[0] ||
+    "localhost"
   );
-  const ip =
-    ips.find(
-      (a) =>
-        a.startsWith("192.168.") ||
-        a.startsWith("10.") ||
-        /^172\.(1[6-9]|2\d|3[01])\./.test(a),
-    ) ||
-    ips[0] ||
-    "localhost";
-  const clientPort = existsSync(join(process.cwd(), "dist")) ? port : 5173;
-  res.json({
-    guestUrl:
-      process.env.PUBLIC_GUEST_URL?.trim() || `http://${ip}:${clientPort}/`,
-  });
-});
+}
+const clientPort = dev ? 5173 : port;
+const guestUrl = () =>
+  process.env.PUBLIC_GUEST_URL?.trim() ||
+  `http://${lanAddress()}:${clientPort}/`;
+app.get("/api/info", (_req, res) => res.json({ guestUrl: guestUrl() }));
 app.get("/api/state", (_req, res) => res.json(snapshot()));
 app.post("/api/auth", authLimit, (req, res) => {
   const pin = String(req.body?.pin ?? "");
-  const expected = process.env.HOST_PIN || "";
+  const expected = hostPin;
   if (
-    !expected ||
-    pin.length !== expected.length ||
+    Buffer.byteLength(pin) !== Buffer.byteLength(expected) ||
     !timingSafeEqual(Buffer.from(pin), Buffer.from(expected))
   )
     return fail(res, 401, "That host PIN is incorrect.");
@@ -161,12 +172,16 @@ app.post("/api/auth", authLimit, (req, res) => {
   adminTokens.add(token);
   res.json({ token });
 });
+// Repeat searches are answered from memory to save YouTube quota.
+const searchCache = new Map<string, unknown>();
 app.get("/api/search", searchLimit, async (req, res) => {
   const query = String(req.query.q || "").trim();
   if (query.length < 2)
     return fail(res, 400, "Enter at least two characters to search.");
   if (query.length > 120)
     return fail(res, 400, "Search is limited to 120 characters.");
+  const cacheKey = query.toLowerCase();
+  if (searchCache.has(cacheKey)) return res.json(searchCache.get(cacheKey));
   const key = process.env.YOUTUBE_API_KEY;
   if (!key)
     return fail(
@@ -201,19 +216,20 @@ app.get("/api/search", searchLimit, async (req, res) => {
         "YouTube search is temporarily unavailable. Check the API key and enabled YouTube Data API v3.",
       );
     }
-    res.json(
-      (data.items || [])
-        .filter((x: any) => /^[\w-]{11}$/.test(x.id?.videoId || ""))
-        .map((x: any) => ({
-          videoId: x.id.videoId,
-          title: decodeHtmlEntities(x.snippet.title || ""),
-          channel: decodeHtmlEntities(x.snippet.channelTitle || ""),
-          thumbnail:
-            x.snippet.thumbnails?.medium?.url ||
-            x.snippet.thumbnails?.default?.url ||
-            "",
-        })),
-    );
+    const results = (data.items || [])
+      .filter((x: any) => /^[\w-]{11}$/.test(x.id?.videoId || ""))
+      .map((x: any) => ({
+        videoId: x.id.videoId,
+        title: decodeHtmlEntities(x.snippet.title || ""),
+        channel: decodeHtmlEntities(x.snippet.channelTitle || ""),
+        thumbnail:
+          x.snippet.thumbnails?.medium?.url ||
+          x.snippet.thumbnails?.default?.url ||
+          "",
+      }));
+    if (searchCache.size >= 200) searchCache.clear();
+    searchCache.set(cacheKey, results);
+    res.json(results);
   } catch {
     fail(
       res,
@@ -234,7 +250,11 @@ app.post("/api/queue", requestLimit, (req, res) => {
       (typeof requester !== "string" || requester.length > 180))
   )
     return fail(res, 400, "Choose a valid song.");
-  if (typeof thumbnail !== "string" || thumbnail.length > 1000)
+  if (
+    typeof thumbnail !== "string" ||
+    thumbnail.length > 1000 ||
+    !thumbnail.startsWith("https://i.ytimg.com/")
+  )
     return fail(res, 400, "That video thumbnail is invalid.");
   if (
     queue().some((s) => s.videoId === videoId) ||
@@ -349,11 +369,12 @@ app.post("/api/host/control", adminOnly, (req, res) => {
   res.json({ ok: true });
 });
 const distPath = join(process.cwd(), "dist");
-if (process.env.NODE_ENV === "production" && existsSync(distPath)) {
+if (!dev && existsSync(distPath)) {
   app.use(express.static(distPath));
   app.get("*", (_req, res) => res.sendFile(join(distPath, "index.html")));
 }
 io.on("connection", (socket) => socket.emit("state", snapshot()));
-http.listen(port, "0.0.0.0", () =>
-  console.log(`Karaoke server listening on http://0.0.0.0:${port}`),
-);
+http.listen(port, "0.0.0.0", () => {
+  console.log(`\nHost dashboard: http://localhost:${clientPort}/host`);
+  console.log(`Guest phones:   ${guestUrl()}\n`);
+});
